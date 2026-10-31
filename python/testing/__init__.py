@@ -84,8 +84,8 @@ def assert_ulp(
     limits: tuple[Any, ...] | None = None,
 ) -> Any:
     """Call ``func(*args, accuracy=accuracy)``, score the result against
-    `ref`, and fail if an element is over `maxulp` or outside `limits`. A
-    reference target is scored, not asserted.
+    `ref`, record it, and fail if an element is over `maxulp` or outside
+    `limits`. A reference target is recorded, not asserted.
 
     :param func: an op of a target, ``target.sin``.
     :param args: the input, or a tuple with one array per argument.
@@ -117,6 +117,8 @@ def assert_ulp(
         label=state.label if state else "",
     )
     got = record.score()
+    if state is not None:
+        state.sink(record)
     if state is None or not record.target.IS_REFERENCE:
         record.check()
     return got
