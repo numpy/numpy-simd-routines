@@ -5,3 +5,5 @@ __pycache__/
 # meson subprojects: track the wrap manifests, ignore the checkouts.
 /subprojects/*
 !/subprojects/*.wrap
+/doc/_build/
+/doc/testing/ulp-report.json
