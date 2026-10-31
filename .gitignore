@@ -1,24 +1,7 @@
-# Temporary #
-#############
-.cache
-.direnv
+__pycache__/
+/.cache/
+/*-install/
 
-# Compiled source #
-###################
-*.a
-*.dll
-*.exe
-*.o
-*.o.d
-*.py[ocd]
-*.so
-*.mod
-
-# Logs #
-########
-*.log
-
-# Patches #
-###########
-*.patch
-*.diff
+# meson subprojects: track the wrap manifests, ignore the checkouts.
+/subprojects/*
+!/subprojects/*.wrap
