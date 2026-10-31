@@ -5,7 +5,11 @@ on:
     branches:
       - main
     paths:
-      - "npsr/*"
+      - "npsr/**"
+      - "python/_numpy_sr/**"
+      - ".clang-format"
+      - ".clang-tidy"
+      - ".github/workflows/cpp-linter.yml"
 
 permissions:
   contents: read
@@ -15,6 +19,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: test_requirements.txt
+      # clang-tidy needs the include paths of the build
+      - name: Compile database
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpfr-dev
+          pip install -r test_requirements.txt
+          meson setup build
       - uses: cpp-linter/cpp-linter-action@f91c446a32ae3eb9f98fef8c9ed4c7cb613a4f8a
         id: linter
         continue-on-error: true
@@ -22,6 +42,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           style: "file"
+          # the checks of .clang-tidy alone
+          tidy-checks: ""
+          database: build
+          # not self-contained: the generated tables and the per-op sources
+          ignore-tidy: >-
+            .github|npsr/*/data|python/_numpy_sr/npsr-op.tmpl.cpp|python/_numpy_sr/operation-inl.h
 
       - name: Linter Outputs
         if: steps.linter.outputs.checks-failed != 0
