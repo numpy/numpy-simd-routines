@@ -75,3 +75,11 @@ jobs:
           spin test -n auto --required-target ${{ inputs.targets }}
           --target ${{ inputs.targets }},${{ inputs.extra_targets }}
           ${{ inputs.markers && format('--run {0}', inputs.markers) || '' }}
+      # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: >-
+          !cancelled() && !inputs.venv &&
+          hashFiles('doc/testing/ulp-report.json') != ''
+        with:
+          name: ulp-report-${{ inputs.os }}-${{ inputs.cxx }}
+          path: doc/testing/ulp-report.json

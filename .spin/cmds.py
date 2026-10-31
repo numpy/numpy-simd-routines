@@ -43,6 +43,8 @@ def test(ctx, *, pytest_args, build, build_dir):
     # Ctrl-C is pytest's to handle: it reports the failures so far
     signal.signal(signal.SIGINT, lambda *_: None)
     cmd = [sys.executable, "-P", "-m", "pytest", os.path.join(site, PACKAGE)]
+    records = os.path.abspath(os.path.join(build_dir, "npsr-tests-records"))
+    cmd.append(f"--records-dir={records}")
     raise SystemExit(_meson._run([*cmd, *pytest_args], sys_exit=False).returncode)
 
 
@@ -77,6 +79,25 @@ def sollya(*, force):
     import sollya  # type: ignore[import]
 
     sollya.main(force=force)
+
+
+@click.command(help="📖 Build the HTML docs into doc/_build/html")
+@click.argument("sphinx_args", nargs=-1)
+@click.option("--clean", is_flag=True, help="Remove doc/_build before building")
+@_meson.build_option
+@_meson.build_dir_option
+@click.pass_context
+def docs(ctx, *, sphinx_args, clean, build, build_dir):
+    out = rootdir / "doc" / "_build"
+    if clean and out.exists():
+        shutil.rmtree(out)
+    sphinx = ("-m", "sphinx", "-M", "html", "doc", "doc/_build", "-W")
+    ctx.invoke(
+        _meson.python,
+        python_args=(*sphinx, *sphinx_args),
+        build=build,
+        build_dir=build_dir,
+    )
 
 
 # TODO: lint the C++ too (clang-format), once npsr and python/_numpy_sr are clean.

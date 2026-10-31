@@ -33,6 +33,7 @@ py.install_sources(
     'testing/__init__.py',
     'testing/plugin.py',
     'testing/record.py',
+    'testing/report.py',
   ],
   subdir: 'numpy_sr/testing',
 )

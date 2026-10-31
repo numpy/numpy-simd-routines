@@ -53,6 +53,15 @@ class Stats:
             outside |= (got < lo) | (got > hi)
         return outside
 
+    def __iadd__(self, other: Stats) -> Stats:
+        """Add `other`'s counts; the first elements outside stay this one's."""
+        self.n += other.n
+        self.n_over += other.n_over
+        self.n_finite += other.n_finite
+        self.sum_error += other.sum_error
+        self.n_outside += other.n_outside
+        return self
+
     def __str__(self) -> str:
         """The message of the elements outside the limits, if any."""
         if not self.n_outside:
@@ -124,6 +133,23 @@ class Worst:
             tuple(error[index] for error in self.errors),
         )
 
+    def __add__(self, other: Worst) -> Worst:
+        """The elements of this one, then those of `other`."""
+
+        def join(a: tuple, b: tuple) -> tuple:
+            return tuple(np.concatenate(pair) for pair in zip(a, b, strict=True))
+
+        ref = tuple(
+            (np.concatenate([r, s]), np.concatenate([residual, t]))
+            for (r, residual), (s, t) in zip(self.ref, other.ref, strict=True)
+        )
+        return Worst(
+            join(self.args, other.args),
+            ref,
+            join(self.output, other.output),
+            join(self.errors, other.errors),
+        )
+
     def __str__(self) -> str:
         """The first 16 elements, a line each, as a failure's message shows
         them."""
@@ -186,6 +212,47 @@ class Record:
         """The most elements a record keeps, from the width of the first
         input: float32 is cheap to sweep in full, so it keeps fewer."""
         return 1_000 if self.lead_dtype.itemsize == 4 else 10_000
+
+    def pack(self) -> dict[str, Any]:
+        """The scored record as plain values: what the run's end needs of it."""
+        assert self.worst is not None, "pack before score"
+        return {
+            "label": self.label,
+            "operation": self.func.__name__,
+            "target": self.target_name,
+            "accuracy": self.accuracy.name,
+            "dtype": self.lead_dtype.name,
+            "maxulp": float(self.maxulp),
+            "worst": self.worst,
+            "stats": self.stats,
+        }
+
+    @classmethod
+    def unpack(cls, packed: dict[str, Any]) -> Record:
+        """The record `pack` gave `packed`. Its op is the target's by name;
+        its inputs and reference are those of its worst elements, so it can
+        be scored again."""
+        worst = packed["worst"]
+        return cls(
+            getattr(sr.targets[packed["target"]], packed["operation"]),
+            worst.args,
+            worst.ref,
+            packed["maxulp"],
+            accuracy=sr.Accuracy[packed["accuracy"]],
+            label=packed["label"],
+            worst=worst,
+            stats=packed["stats"],
+        )
+
+    def merge(self, other: Record) -> None:
+        """Take in `other`, scored like this one: the same op, label,
+        accuracy, bound and types. The worst elements are joined and capped,
+        and the counts summed; `args` and `ref` stay as they are."""
+        assert self.worst is not None and other.worst is not None, "merge before score"
+        assert self.stats is not None and other.stats is not None
+        self.stats += other.stats
+        worst = (self.worst + other.worst).cap(self.cap).sort()
+        self.worst = worst.take(worst.first())
 
     def score(self) -> Any:
         """Call ``func(*args, accuracy=accuracy)``, score each output against

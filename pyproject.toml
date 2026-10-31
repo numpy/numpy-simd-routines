@@ -8,7 +8,7 @@ description = "NumPy SIMD Routines"
 requires-python = ">=3.12"
 
 [project.optional-dependencies]
-# `spin test -n <n>` needs xdist.
+# `spin test -n <n>` needs xdist; the plugin merges the workers' results itself.
 test = ["pytest", "pytest-xdist"]
 
 [tool.pytest.ini_options]
@@ -61,6 +61,9 @@ package = "numpy_sr"
 ]
 "Testing" = [
   ".spin/cmds.py:test",
+]
+"Documentation" = [
+  ".spin/cmds.py:docs",
 ]
 "Linting" = [
   ".spin/cmds.py:lint",

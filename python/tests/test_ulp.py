@@ -1,9 +1,15 @@
-"""The ULP harness, `numpy_sr.testing`: a record's worst elements."""
+"""The ULP harness, `numpy_sr.testing`: a record's worst elements and the
+report's file."""
+
+import json
+import math
 
 import numpy as np
 import numpy_sr as sr
 import pytest
 from numpy_sr.testing.record import Record
+from numpy_sr.testing.report import Report
+from pytest import mark
 
 
 def scored(sin, x, error) -> Record:
@@ -35,3 +41,17 @@ class TestUlp:
         with pytest.raises(AssertionError, match="20/21 over") as failure:
             record.check()
         assert str(failure.value).count("  x=") == 1
+
+    @mark.parametrize("error", [math.nan, math.inf])
+    def test_report_non_finite(self, tmp_path, npsr, error):
+        """A nan or inf error is over any bound, and the report is still
+        strict JSON."""
+        path = tmp_path / "ulp-report.json"
+        with Report(path, {}) as report:
+            report.write(scored(npsr.sin, [1.0, 2.0], [error, 0.1]))
+
+        def strict(token: str):
+            raise ValueError(token)
+
+        (row,) = json.loads(path.read_text(), parse_constant=strict)["records"]
+        assert (row["maxErr"], row["barOver"], row["status"]) == ("inf", True, "fail")

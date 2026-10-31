@@ -1,5 +1,7 @@
 import argparse
 import inspect
+import pathlib
+import tempfile
 import zlib
 from typing import cast
 
@@ -126,6 +128,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
             "type": seed,
             "help": "root seed for every random stream "
             "(default: drawn fresh, echoed at the end of the run)",
+        },
+        "--records-dir": {
+            "default": pathlib.Path(tempfile.gettempdir()) / "npsr-tests-records",
+            "metavar": "DIR",
+            "type": pathlib.Path,
+            "help": "where the run's records go, replacing what is there "
+            "(default: npsr-tests-records in the temporary directory)",
         },
     }
     for name, opt in options.items():
