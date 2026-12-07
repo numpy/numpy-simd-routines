@@ -49,6 +49,21 @@ NPSR_INTRIN void SplitMul(V a, V b, V& head, V& rest) {
   rest = MulAdd(a_hi, b_lo, Mul(a_lo, b));
 }
 
+// True for ±inf and sNaN: exponent all ones, quiet bit clear.
+// TODO: upstream to Highway; AVX-512DQ does it in one vfpclassps/pd.
+template <typename V, HWY_IF_FLOAT3264_V(V)>
+NPSR_INTRIN MFromD<DFromV<V>> IsInfOrSNaN(V v) {
+  using namespace hn;
+  using T = TFromV<V>;
+  const DFromV<V> d;
+  const RebindToUnsigned<decltype(d)> du;
+  using TU = TFromD<decltype(du)>;
+  const TU exp = hwy::ExponentMask<T>();
+  const TU quiet = TU{1} << (hwy::MantissaBits<T>() - 1);
+  return RebindMask(d,
+                    Eq(And(BitCast(du, v), Set(du, exp | quiet)), Set(du, exp)));
+}
+
 }  // namespace npsr::HWY_NAMESPACE
 HWY_AFTER_NAMESPACE();
 
