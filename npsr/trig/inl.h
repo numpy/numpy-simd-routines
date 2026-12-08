@@ -99,9 +99,9 @@ NPSR_INTRIN V Trig(Prec &prec, V x) {
       ret = IfThenElse(has_large_arg, Extended<OP>(x), ret);
     }
   }
-  // Step 4: Raise invalid operation exception for infinity inputs
+  // Step 4: Raise invalid for ±inf and sNaN
   if constexpr (Prec::kExceptions) {
-    prec.Raise(!AllFalse(d, IsInf(x)) ? FPExceptions::kInvalid : 0);
+    prec.Raise(AllFalse(d, IsInfOrSNaN(x)) ? 0 : FPExceptions::kInvalid);
   }
   return ret;
 }
