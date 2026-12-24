@@ -1,13 +1,12 @@
-// Main trigonometric function dispatcher for Highway SIMD library
 // This file provides the public API for sine and cosine functions with
-// configurable precision, special case handling, and algorithm selection
+// configurable precision, special case handling, and algorithm selection.
 //
-// The implementation automatically selects between three algorithms:
-// 1. Low precision: up to 4 ULP error (f64), fastest
-// 2. High precision: ~1 ULP error, moderate speed
-// 3. Extended precision: Payne-Hanek reduction for huge |x|
-//    (> 10^4 for float, > 2^24 for double; low-accuracy f64 cos: > ~8388607π)
-
+// The implementation automatically selects between:
+// 1. Low precision: < 2 ULP for f32 and up to 4 ULP for f64
+// 2. High precision: < 0.6 ULP for f32, < 1 ULP for f64; moderate speed
+// 3. Extended precision: Payne-Hanek reduction for huge |x|, similar
+// accuracy to High precision but a slow path.
+//
 #if defined(NPSR_TRIG_INL_H_) == defined(HWY_TARGET_TOGGLE)  // NOLINT
 #ifdef NPSR_TRIG_INL_H_
 #undef NPSR_TRIG_INL_H_
@@ -42,11 +41,12 @@ namespace npsr::HWY_NAMESPACE::trig {
  *
  * Algorithm selection:
  * 1. If kLowAccuracy: Use Low<> (Cody-Waite with minimal polynomial)
- * 2. Otherwise: Use High<> (π/16 reduction with table lookup)
+ * 2. Otherwise: Use High<> (f32: π reduction in double; f64: π/16 reduction
+ *    with table lookup)
  * 3. If kLargeArgument and |x| > threshold: Override with Extended<>
  *
  * Thresholds for extended precision:
- * - Float: |x| > 10,000 (empirically chosen for accuracy)
+ * - Float: |x| > 10,000 for every path, as in SVML's f32 kernels
  * - Double: |x| > 2^24 (16,777,216 - beyond this the reduction's n*π products
  *   stop being exactly representable)
  * - Double low-accuracy cos: |x| > ~8388607π (see Step 3 below)
@@ -59,12 +59,8 @@ NPSR_INTRIN V Trig(Prec &prec, V x) {
   V ret;
   // Step 1: Select base algorithm based on accuracy requirements
   if constexpr (Prec::kLowAccuracy) {
-    // Low precision: Cody-Waite reduction, degree-9 (f32) / degree-15 (f64)
-    // Error: up to 4 ULP (f64)
     ret = Low<OP>(x);
   } else {
-    // High precision: π/16 reduction with table lookup + polynomial
-    // Error: ~1 ULP
     ret = High<OP>(x);
   }
   // Step 2: Handle special cases (NaN, Inf) if enabled
@@ -81,16 +77,21 @@ NPSR_INTRIN V Trig(Prec &prec, V x) {
   // For |x| > threshold, standard algorithms lose precision due to
   // catastrophic cancellation in x - n*π reduction
   if constexpr (Prec::kLargeArgument) {
-    // Thresholds mark where each path's n*π products stop being exact:
-    // - Float: 10,000, conservative but keeps the widened path < 1 ULP.
+    // Thresholds for the extended path:
+    // - Float: 10,000 for every path, as in all four SVML f32 kernels; past it
+    //   the FMA low sin set rounds above 1 (first at 0x1.b14512p+14).
     // - Double: 2^24, past which |round(x*16/π)| overflows the π/16 split.
     // - Double low-accuracy cos: holds until trunc(|x|/π) > 8388606; the
     //   constant is the largest double below that boundary (~8388607π).
+    //   Without FMA the 4-word reduction is 3.98 ULP off at the zero
+    //   0x1.b951f1572eba5p+23 (x/π = 4603135.5), so the cutover drops to 2^23.
     constexpr bool kIsLowCos =
         Prec::kLowAccuracy && OP == trig::Operation::kCos;
-    constexpr double kLargeF64 = kIsLowCos ? 0x1.921fb2200366fp+24 : 16777216.0;
+    constexpr float kLargeF32 = 10000.0f;
+    constexpr double kLargeF64 =
+        kIsLowCos ? (kNativeFMA ? 0x1.921fb2200366fp+24 : 0x1p23) : 16777216.0;
     auto has_large_arg =
-        And(Gt(Abs(x), Set(d, kIsSingle ? 10000.0f : kLargeF64)), is_finite);
+        And(Gt(Abs(x), Set(d, kIsSingle ? kLargeF32 : kLargeF64)), is_finite);
 
     // Extended precision is expensive, only use when necessary
     if (HWY_UNLIKELY(!AllFalse(d, has_large_arg))) {
