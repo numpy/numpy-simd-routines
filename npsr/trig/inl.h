@@ -60,6 +60,8 @@ NPSR_INTRIN V Trig(Prec &prec, V x) {
   // Step 1: Select base algorithm based on accuracy requirements
   if constexpr (Prec::kLowAccuracy) {
     ret = Low<OP>(x);
+  } else if constexpr (kIsSingle && !HWY_HAVE_FLOAT64) {
+    ret = Extended<OP>(x);  // High reduces in double
   } else {
     ret = High<OP>(x);
   }
