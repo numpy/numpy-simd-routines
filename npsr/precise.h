@@ -1,9 +1,7 @@
 #ifndef NPSR_PRECISE_H_
 #define NPSR_PRECISE_H_
 
-#include <array>
 #include <cfenv>
-#include <string>
 #include <type_traits>
 
 namespace npsr {
@@ -13,8 +11,7 @@ using std::is_same_v;
 // These allow compile-time configuration without runtime overhead
 
 // Algorithm configuration tags
-// Skip extended precision for large |x| (> 10^4 float, > 2^24 double; see
-// trig/inl.h)
+// Skip extended precision for large |x| (the thresholds are in trig/inl.h)
 struct _NoLargeArgument {};
 // Skip checks for NaN, Inf, and other special values
 struct _NoSpecialCases {};
@@ -28,9 +25,9 @@ constexpr auto kNoSpecialCases = _NoSpecialCases{};
 constexpr auto kNoExceptions = _NoExceptions{};
 constexpr auto kLowAccuracy = _LowAccuracy{};
 
-// Subnormal (denormal) number handling modes
-// Controls how the CPU handles numbers smaller than the minimum normalized
-// value
+// Subnormal (denormal) number handling modes: how the CPU should handle
+// numbers smaller than the minimum normalized value. Reserved: Precise records
+// the tags, but nothing sets the CPU mode yet.
 struct Subnormal {
   struct _DAZ {};  // Denormals Are Zero: treat subnormals as zero on input
   struct _FTZ {};  // Flush To Zero: round subnormal results to zero
@@ -71,9 +68,11 @@ class FPExceptions {
 #endif
   static constexpr auto kAll = kInvalid | kDivByZero | kOverflow | kUnderflow;
 
+  // Collects flags; they are raised when the object is destroyed
   void Raise(int errors) noexcept { mask_ |= errors; }
 
  protected:
+  // Saves the current flags; the destructor puts them back
   void Load() noexcept { loaded_ = std::fegetexceptflag(&saved_, kAll) == 0; }
 
   ~FPExceptions() noexcept {
@@ -94,10 +93,12 @@ class FPExceptions {
 /**
  * @brief RAII floating-point precision control class
  *
- * The Precise class provides automatic management of floating-point
- * environment settings during its lifetime. It uses RAII principles to save
- * the current floating-point state on construction and restore it on
- * destruction.
+ * The Precise class manages the floating-point exception flags during its
+ * lifetime. Unless kNoExceptions is given, it saves the invalid,
+ * divide-by-zero, overflow and underflow flags on construction and puts them
+ * back on destruction, then raises what Raise() collected. So whatever sets
+ * one of those four flags inside the scope is discarded, the caller's own
+ * operations included. The inexact flag and the rounding mode are left alone.
  *
  * The class is configured using variadic template arguments that specify
  * the desired floating-point behavior through tag types.
@@ -113,9 +114,11 @@ class FPExceptions {
  * - kLowAccuracy: Use faster algorithms with ~1-4 ULP error (default: high
  * accuracy ~1.0 ULP)
  * - kNoLargeArgument: Skip extended precision reduction for large arguments
- * - kNoSpecialCases: Skip NaN/Inf handling (assumes finite inputs)
+ * - kNoSpecialCases: Skip NaN/Inf handling (assumes finite inputs); sin(-0.0)
+ * may then return +0.0
  * - kNoExceptions: Disable FP exception tracking for better performance
- * - Subnormal::kDAZ/kFTZ: Flush subnormals to zero for performance
+ * - Subnormal::kDAZ/kFTZ: Flush subnormals to zero for performance (reserved,
+ * no effect yet)
  * - Subnormal::kIEEE754: Strict IEEE 754 compliance (default if DAZ/FTZ not
  * specified)
  *
@@ -141,7 +144,7 @@ class FPExceptions {
 template <typename... Args>
 class Precise : public FPExceptions {
  public:
-  // Default constructor saves current FP state
+  // Default constructor saves the exception flags
   Precise() noexcept {
     // Save exception flags unless disabled
     if constexpr (!kNoExceptions) {
@@ -149,12 +152,11 @@ class Precise : public FPExceptions {
     }
   }
 
-  // Variadic constructor for tag-based configuration
+  // For Precise{tag1, tag2, ...}: the arguments only drive the deduction guide
+  // below, which turns the tags into template arguments. With explicit
+  // template arguments (Precise<> p{kLowAccuracy}) they are ignored.
   template <typename T1, typename... Rest>
-  Precise(T1&& arg1, Rest&&... rest) noexcept : Precise() {
-    // Tags are processed at compile time via template parameters
-    // This constructor exists to enable Precise{tag1, tag2, ...} syntax
-  }
+  Precise(T1&&, Rest&&...) noexcept : Precise() {}
 
   // Compile-time configuration queries
   // These allow algorithms to optimize based on precision requirements
@@ -185,7 +187,7 @@ class Precise : public FPExceptions {
 
   // Default to IEEE754 if no subnormal mode specified
   static constexpr bool kIEEE754 = _kIEEE754 || !(kDAZ || kFTZ);
-};  // namespace npsr
+};  // class Precise
 
 // Deduction guides for convenient construction
 

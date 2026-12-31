@@ -4,26 +4,29 @@
 #define NPSR_TRIG_DATA_POLYF32_H
 
 namespace npsr::trig::data {
-// Degree-9 odd minimax sin(x) = x + x^3*P(x^2) on [2^-20, pi/2].
-// Coefficients {c3, c5, c7, c9} for the f32 PolyLow in npsr/trig/low-inl.h.
+// Degree-9 odd sin(x) = x + x^3*P(x^2) on [2^-20, pi/2], pinned off the
+// minimax fit.
+// Coefficients {c3, c5, c7, c9} for the f32 PolyLow in npsr/trig/low-inl.h:
+// one set tuned for the sin path and one for the cos path, per FMA mode.
 // See polyf32.h.sol for the recipe, pins and measured worst cases.
-template <bool FMA> inline constexpr float kSinPolyLowF32[] = {
--0x1.555544p-3f, 0x1.110d94p-7f, -0x1.9f3644p-13f, 0x1.5a9eap-19f, 
+template <bool FMA> inline constexpr float kPolyLowF32Sin[] = {
+-0x1.555546p-3f, 0x1.110de4p-7f, -0x1.9f446ep-13f, 0x1.5b5ed4p-19f, 
 };
-template <bool FMA> inline constexpr float kCosPolyLowF32[] = {
--0x1.555548p-3f, 0x1.110e34p-7f, -0x1.9f527cp-13f, 0x1.5c1b4p-19f, 
+template <bool FMA> inline constexpr float kPolyLowF32Cos[] = {
+-0x1.55554ap-3f, 0x1.110e7ap-7f, -0x1.9f5dbep-13f, 0x1.5ca99ap-19f, 
 };
-template <> inline constexpr float kSinPolyLowF32<false>[] = {
+template <> inline constexpr float kPolyLowF32Sin<false>[] = {
 -0x1.55554ap-3f, 0x1.110e88p-7f, -0x1.9f621ap-13f, 0x1.5cfce2p-19f, 
 };
-template <> inline constexpr float kCosPolyLowF32<false>[] = {
+template <> inline constexpr float kPolyLowF32Cos<false>[] = {
 -0x1.55554ap-3f, 0x1.110e9p-7f, -0x1.9f653ep-13f, 0x1.5d3afep-19f, 
 };
 
 // Degree-9 odd minimax sin(r) on [2^-30, pi/2 + 0.002] for the f32 High path
 // in trig/high-inl.h; c1 is fitted, not pinned to 1. See polyf32.h.sol.
 // Relative error < 9.04e-2 ulp(f32). Coefficients {c1, c3, c5, c7, c9}.
-inline constexpr double kSinPolyHighF32[] = {
+template <typename T> inline constexpr char kPolyHigh[] = {};
+template <> inline constexpr double kPolyHigh<float>[] = {
 0x1.ffffffd1bf18cp-1, -0x1.555547cb4875ap-3, 0x1.110e760f85259p-7, 
 -0x1.9f63556be5b82p-13, 0x1.5d2b47c4ece34p-19, };
 

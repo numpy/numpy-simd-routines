@@ -29,12 +29,14 @@ namespace npsr::HWY_NAMESPACE {
  * {5.0f, 6.0f, 7.0f, 8.0f}
  * );
  *
- * // 2. Prepare SIMD indices (e.g., select columns 2, 0, 1, 3...)
- * auto indices = Set(d, 2);
+ * // 2. Prepare SIMD indices: unsigned lanes as wide as the elements
+ * // (here columns 2, 0, 1, 3 in each 128-bit block)
+ * const RebindToUnsigned<D> du;
+ * auto indices = Dup128VecFromValues(du, 2, 0, 1, 3);
  *
  * // 3. Load values: 'r0' gets values from row 0, 'r1' from row 1
  * Vec<D> r0, r1;
- * lut.Load(indices, r0, r1);
+ * lut.Load(indices, r0, r1);  // r0 = {3, 1, 2, 4}, r1 = {7, 5, 6, 8}
  * @endcode
  */
 template <typename T, size_t kRows, size_t kCols>
@@ -50,8 +52,9 @@ class Lut {
     kRows / kTransposeBy > 0 && kCols % kTransposeBy == 0 &&
     (kTransposeBy == 2 || kTransposeBy == 4) // Currently supports 2x or 4x unrolling
   );
-  // When kInitTranspose is false kTransposeLength would be 0 (kRows < kTransposeBy),
-  // which would produce a zero-size array (MSVC forbid it) — use 1 as a placeholder instead.
+  // When kInitTranspose is false the transposed copy is unused: its length is
+  // then 1, a placeholder, since a zero-size array is not allowed (MSVC
+  // forbids it).
   static constexpr size_t kTransposeLength = kInitTranspose
       ? (kRows - kTransposeTail) * kCols
       : 1;
@@ -92,10 +95,9 @@ class Lut {
     static_assert(sizeof(TU) == sizeof(T), "Index vector type must match table element type.");
 
 #if !HWY_HAVE_SCALABLE
-    // Try optimized transposed load first
     using DU = DFromV<VU>;
     const DU du;
-    constexpr size_t kLanes = HWY_LANES(TU);
+    constexpr size_t kLanes = HWY_MAX_LANES_D(DU);
     // Try optimized transposed load first
     if constexpr (kInitTranspose && kLanes == kTransposeBy) {
       HWY_ALIGN TU s_idx[kLanes];
@@ -196,9 +198,16 @@ class Lut {
     const OutV0 cd23 = InterleaveUpper(d, abcd2, abcd3);
 
     v0 = ConcatLowerLower(d, ab23, ab01);
-    v1 = ConcatUpperUpper(d, ab23, ab01);
-    v2 = ConcatLowerLower(d, cd23, cd01);
     v3 = ConcatUpperUpper(d, cd23, cd01);
+    // Interleave works per 128-bit block: with two blocks (four 64-bit lanes)
+    // the pairs come out as (a, c) and (b, d), not (a, b) and (c, d)
+    if constexpr (sizeof(TFromD<D>) * 4 > 16) {
+      v1 = ConcatLowerLower(d, cd23, cd01);
+      v2 = ConcatUpperUpper(d, ab23, ab01);
+    } else {
+      v1 = ConcatUpperUpper(d, ab23, ab01);
+      v2 = ConcatLowerLower(d, cd23, cd01);
+    }
 
     if constexpr (sizeof...(OutV) <= 3 && sizeof...(OutV) > 0) {
       LoadRow_<Off + kCols*4>(idx, out...);
@@ -225,7 +234,7 @@ class Lut {
     using M = MFromD<D>;
     const D d;
 
-    constexpr size_t kLanes = HWY_LANES(TI);
+    constexpr size_t kLanes = HWY_MAX_LANES_D(DU);
     // Strategy 1: Vector size equals table width (Single Table Lookup)
     if constexpr (kLanes == kCols) {
       const auto ind = IndicesFromVec(d, idx);
@@ -248,7 +257,7 @@ class Lut {
     if constexpr (0) {}
 #endif
     else {
-      // Fallback: Use Gather instructions
+      // Fallback: GatherIndex (emulated where the target has no gather)
       LoadGather_<Off>(idx, out...);
     }
   }
@@ -334,8 +343,9 @@ Lut(const T (&first)[First], const T (&...rest)[Rest])
 /**
  * @brief Factory function for explicit type specification.
  *
- * Useful in C++17 where partial template deduction isn't available.
- * * @tparam T Explicit element type (e.g., float).
+ * Class template argument deduction is all or nothing, so `Lut<float>{...}`
+ * cannot deduce the dimensions; this function can.
+ * @tparam T Explicit element type (e.g., float).
  * @return   Lut<T, ...> with deduced dimensions.
  *
  * @code

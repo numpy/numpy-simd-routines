@@ -290,6 +290,7 @@ def main(*, force: bool = False) -> None:
             print_colored(f"• {result.sollya_file}", indent=1)
             if result.error:
                 print_colored(result.error, Colors.DIM, indent=2)
+        sys.exit(1)
 
 
 def cli() -> None:
@@ -299,7 +300,7 @@ def cli() -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  %(prog)s                  # Process new/modified files with Sollya output
+  %(prog)s                  # Generate the outputs that are missing
   %(prog)s -f               # Force regenerate all files
         """,
     )
