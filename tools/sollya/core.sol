@@ -9,33 +9,15 @@ showmessagenumbers = on;
 // Global state management
 THE_OUTPUT_LINES = [||];   // Accumulates generated C++ code lines
 THE_DISPLAY_STACK = [||];  // Stack for display mode changes
-THE_PREC_STACK = [||];     // Stack for precision changes
 
 // Type descriptors for IEEE 754 floating-point formats
 // These objects encapsulate all properties needed for type-specific code generation
 Float32 = {
-  .kName = "float32",
   .kSize = 32,              // Bits in representation
-  .kExpBits = 8,            // Exponent bits
   .kMantBits = 23,          // Mantissa bits (excluding implicit bit)
-  .kDigits = 24,            // Precision digits (including implicit bit)
-  .kDigits10 = 6,           // Decimal digits of precision
-  .kMaxDigits10 = 9,        // Max decimal digits for round-trip
-  .kMinExp = -126,          // Minimum exponent (normalized)
-  .kMinExp10 = -37,         // Minimum decimal exponent
   .kBias = 127,             // Exponent bias
-  .kMaxExp10 = 38,          // Maximum decimal exponent
-  .kMinExpDenorm = -149,    // Minimum exponent (denormalized)
   .kMaxExpBiased = 254,     // Maximum biased exponent
-  .kMin = 0x1p-126,         // Smallest normalized positive value
-  .kLowest = -0x1.fffffep127, // Most negative finite value
-  .kMax = 0x1.fffffep127,   // Largest finite value
-  .kEps = 0x1p-23,          // Machine epsilon
-  .kDenormMin = 0x1p-149,   // Smallest denormalized positive value
-  .kPyName = "float32_t",   // Python type name
   .kCSFX = "f",             // C suffix for literals
-  .kCName = "float",        // C type name
-  .kCUint = "uint32_t",     // Corresponding unsigned integer type
   .kCUintSFX = "u",         // Suffix for unsigned literals
   .kRound = single(x),      // Rounding function
   .kRoundStr = "single",    // String representation of rounding
@@ -43,50 +25,20 @@ Float32 = {
 };
 
 Float64 = {
-  .kName = "float64",
   .kSize = 64,
-  .kExpBits = 11,
   .kMantBits = 52,
-  .kDigits = 53,
-  .kDigits10 = 15,
-  .kMaxDigits10 = 17,
-  .kMinExp = -1022,
-  .kMinExp10 = -307,
   .kBias = 1023,
-  .kMaxExp10 = 308,
-  .kMinExpDenorm = -1074,
   .kMaxExpBiased = 2046,
-  .kMin = 0x1p-1022,
-  .kLowest = -0x1.fffffffffffffp1023,
-  .kMax = 0x1.fffffffffffffp1023,
-  .kEps = 0x1p-52,
-  .kDenormMin = 0x1p-1074,
-  .kPyName = "float64_t",
   .kCSFX = "",
-  .kCName = "double",
-  .kCUint = "uint64_t",
   .kCUintSFX = "ull",
   .kRound = double(x),
   .kRoundStr = "double",
   .kPrintDigits = "printdouble"
 };
 
-// Bit manipulation procedures
-// These emulate C-style bit operations that Sollya doesn't natively support
-
-// Right shift operation: equivalent to C's >> operator
-procedure RightShift(pN, pK) {
-  return floor(pN / 2^pK);
-};
-
-// Left shift operation: equivalent to C's << operator
-procedure LeftShift(pN, pK) {
-  return pN * 2^pK;
-};
-
 // String manipulation procedures
 
-// Join list elements with separator (like Python's join)
+// Join list elements, each followed by the separator (the last one too)
 procedure Join(pList, pSep) {
   var r, i, v;
   r = "";
@@ -119,7 +71,7 @@ procedure PrettyJoin(pList, pSfx, pSep, pLineEvery) {
   return r;
 };
 
-// Ensure zeros are represented as 0.0 for C++ template deduction
+// Zeros as 0.0: with the float suffix a bare 0 would become 0f, not a literal
 procedure FixZero(pList) {
   var r, i;
   r = [||];
@@ -134,11 +86,6 @@ procedure FixZero(pList) {
 };
 
 // C array formatting procedures
-// Generate C array initializer
-procedure CArray(pList, pLineEvery) {
-  return "{\n" @ PrettyJoin(pList, "", ", ", pLineEvery) @ "}";
-};
-
 // Generate C array with type-specific suffix (e.g., "f" for float)
 procedure CArrayT(pT, pList, pLineEvery) {
   return "{\n" @ PrettyJoin(FixZero(pList), pT.kCSFX, ", ", pLineEvery) @ "}";
@@ -160,19 +107,15 @@ procedure PyArray(pList, pLineEvery) {
 // Execute Python code and return output
 // Uses temporary file to pass code to Python interpreter
 procedure PyEval(pCode = ...) {
-  var code;
   write(Join(pCode, "\n")) > PYTEMP_FILE_PATH;
-  code = bashevaluate("python3 " @ PYTEMP_FILE_PATH);
-  return code;
+  return bashevaluate("python3 " @ PYTEMP_FILE_PATH);
 };
 
 // Execute Sollya code in a subprocess
 // Useful for operations that need isolated evaluation
 procedure SolEval(pCode = ...) {
-  var code;
   write(Join(pCode, "\n") @ "quit;") > PYTEMP_FILE_PATH;
-  code = bashevaluate("sollya " @ PYTEMP_FILE_PATH);
-  return code;
+  return bashevaluate("sollya " @ PYTEMP_FILE_PATH);
 };
 
 // Floating-point to integer bit representation conversion
@@ -205,7 +148,7 @@ procedure ToDigits(pT, pA) {
 
 // Convert array of integer bit representations back to floats
 procedure FromDigits(pT, pA) {
-  var i, code, $;
+  var $;
   SetDisplay(decimal);
   // Use Python to format integers as hex strings with Sollya rounding function
   $.hex = PyEval(
@@ -228,16 +171,45 @@ procedure Constants(pArgs = ...) {
   var r, i, j, $;
   r = [||];
   $.exact = head(pArgs);
-  $.remainder = 0;
+  $.sum = 0;
   for i in tail(pArgs) do {
     $.r_mod = head(i);      // Rounding mode
     for j in tail(i) do {   // Precision bits
-      $.val = round($.exact - $.remainder, j, $.r_mod);
-      $.remainder = $.remainder + $.val;
+      $.val = round($.exact - $.sum, j, $.r_mod);
+      $.sum = $.sum + $.val;
       r = r :. $.val;
     };
   };
   return r;
+};
+
+// Polynomial fitting
+
+// The coefficients of pP at pPowers, as a list
+procedure Coeffs(pP, pPowers) {
+  var r, i;
+  r = [||];
+  for i in pPowers do r = r :. coeff(pP, i);
+  return r;
+};
+
+// fpminimax fit of pF on pI as pFixed + sum of c_i * x^pPowers[i], the c_i in
+// pT's format and the error taken by pMode (relative or absolute). Each entry
+// of pPins moves the next coefficient that many ULPs (of the binade it was
+// fitted in) off its fit and holds it while the later ones are fitted again.
+// Returns the whole polynomial.
+procedure PolyFit(pT, pF, pPowers, pI, pMode, pFixed, pPins) {
+  var vFmt, vP, vC, vRest, k;
+  vFmt = match pT.kSize with 64: ([|double...|]) default: ([|single...|]);
+  vP = pFixed;
+  vRest = pPowers;
+  for k in pPins do {
+    vC = coeff(fpminimax(pF, vRest, vFmt, pI, pMode, floating, vP), head(vRest));
+    vC = pT.kRound(vC + k * 2^(floor(log2(abs(vC))) - pT.kMantBits));
+    vP = vP + vC * x^head(vRest);
+    vRest = tail(vRest);
+  };
+  return fpminimax(pF, vRest, vFmt, pI, pMode, floating, vP);
 };
 
 // Output accumulation procedures
@@ -274,37 +246,7 @@ procedure RestoreDisplay() {
   );
   display = head(THE_DISPLAY_STACK);
   suppressmessage(56);
-  if (length(THE_DISPLAY_STACK) == 1) then {
-    THE_DISPLAY_STACK = [||];
-  } else {
-    THE_DISPLAY_STACK = tail(THE_DISPLAY_STACK);
-  };
-  unsuppressmessage(56);
-};
-
-// Precision management with stack
-
-// Push current precision and set new one
-procedure SetPrec(pPrec) {
-  suppressmessage(56);
-  THE_PREC_STACK = prec .: THE_PREC_STACK;
-  unsuppressmessage(56);
-  prec = pPrec;
-}; 
- 
-// Pop and restore previous precision
-procedure RestorePrec() {
-  Assert(
-    length(THE_PREC_STACK) > 0,
-    "Prec stack is empty, cannot restore prec."
-  );
-  prec = head(THE_PREC_STACK);
-  suppressmessage(56);
-  if (length(THE_PREC_STACK) == 1) then {
-    THE_PREC_STACK = [||];
-  } else {
-    THE_PREC_STACK = tail(THE_PREC_STACK);
-  };
+  THE_DISPLAY_STACK = tail(THE_DISPLAY_STACK);
   unsuppressmessage(56);
 };
 
@@ -323,15 +265,6 @@ procedure Assert(pCondition, pMessage) {
   };
 };
 
-// Debug helper - prints accumulated output and exits
-procedure Dump() {
-  var i;
-  for i in THE_OUTPUT_LINES do {
-    i; 
-  };
-  Assert(false, "Dump");
-};
-
 // File writing procedures
 
 // Write accumulated output to file and clear buffer
@@ -343,9 +276,10 @@ procedure Write() {
 };
 
 // Generate standard C++ header with namespace and include guards
-// Example: WriteCPPHeader("npsr", "trig", "data") creates nested namespaces
+// Example: WriteCPPHeader("npsr::trig::data"). Several names nest too, but
+// their closing comments then come out in opening order
 procedure WriteCPPHeader(pNamespace = ...) { 
-  var i, $;
+  var i, vNamespace, $;
   $.pre = [|
     "// Auto-generated by " @ SOURCE_FILE_PATH,
     "// Use `spin sollya -f` to force regeneration",
@@ -375,7 +309,7 @@ procedure WriteCPPHeader(pNamespace = ...) {
 // Generate Highway SIMD library header with special include guard pattern
 // Highway uses a toggle pattern for target-specific includes
 procedure WriteHighwayHeader(pNamespace = ...) { 
-  var i, $;
+  var i, vNamespace, $;
   $.pre = [|
     "// Auto-generated by " @ SOURCE_FILE_PATH,
     "// Use `spin sollya -f` to force regeneration",

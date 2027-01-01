@@ -14,4 +14,4 @@ These routines are developed outside the main NumPy repository for two primary r
 1. To share optimized SIMD implementations with other projects in the Python numerical computing ecosystem, enabling code reuse across multiple libraries
 2. To speed up development by focusing on SIMD optimizations separately from the main NumPy codebase
 
-As a collection of header files, it can be easily integrated into NumPy or other numerical computing projects without build dependencies, simplifying adoption and maintenance.
+As a collection of header files, it can be easily integrated into NumPy or other numerical computing projects without build dependencies other than Google Highway, simplifying adoption and maintenance.

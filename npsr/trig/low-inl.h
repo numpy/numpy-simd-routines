@@ -19,143 +19,135 @@ NPSR_INTRIN V PolyLow(V r, V r2) {
   using namespace hn;
   namespace data = ::npsr::trig::data;
 
-  const DFromV<V> d;
   constexpr bool kCos = OP == Operation::kCos;
   // cos reduces around (N - 0.5)·π, so both ops evaluate sin(r) here; the
   // per-op/per-mode sets differ only in pinning (see data/polyf32.h.sol).
-  constexpr auto kSet = (kCos ? data::kCosPolyLowF32<kNativeFMA>
-                              : data::kSinPolyLowF32<kNativeFMA>);
-  const V c9 = Set(d, kSet[3]);
-  const V c7 = Set(d, kSet[2]);
-  const V c5 = Set(d, kSet[1]);
-  const V c3 = Set(d, kSet[0]);
-  V poly = MulAdd(c9, r2, c7);
-  poly = MulAdd(r2, poly, c5);
-  poly = MulAdd(r2, poly, c3);
-  // cos was mapped to sin via cos(x) = sin(x + π/2) during reduction, so all
-  // branches evaluate the same sine polynomial sin(r) ≈ r + r³ · P(r²), not a
-  // cosine series. All three build r + r³·poly in three ops; only the grouping
-  // differs, and it moves the measured worst case by up to 0.2 ULP. Without
-  // FMA, r·poly first measures best. With FMA each op keeps SVML's order (cos:
-  // r³ first, matching SVML's R = X + X·X²·(...)).
-  if constexpr (!kNativeFMA) {
-    poly = Mul(r, poly);
-    poly = MulAdd(poly, r2, r);
-  } else if constexpr (kCos) {
-    V r3 = Mul(r2, r);
-    poly = MulAdd(r3, poly, r);
-  } else {
-    poly = Mul(poly, r2);
-    poly = MulAdd(r, poly, r);
-  }
-  return poly;
+  constexpr auto &kSet = (kCos ? data::kPolyLowF32Cos<kNativeFMA>
+                               : data::kPolyLowF32Sin<kNativeFMA>);
+  V poly = Horner(r2, kSet);
+  // r + r³·poly in three ops; r·poly first measures 0.03 to 0.07 ULP better
+  // than r³ first. With FMA r2 is the square of the argument one word of π
+  // short: on every float32 up to the cutover no result differs.
+  poly = Mul(r, poly);
+  return MulAdd(poly, r2, r);
 }
 
+// r is the fully reduced argument; r2 may be the square of a shorter one
 template <Operation OP, typename V, HWY_IF_F64(TFromV<V>)>
 NPSR_INTRIN V PolyLow(V r, V r2) {
   using namespace hn;
+  namespace data = ::npsr::trig::data;
 
-  const DFromV<V> d;
-  const V c15 = Set(d, -0x1.9f1517e9f65fp-41);
-  const V c13 = Set(d, 0x1.60e6bee01d83ep-33);
-  const V c11 = Set(d, -0x1.ae6355aaa4a53p-26);
-  const V c9 = Set(d, 0x1.71de3806add1ap-19);
-  const V c7 = Set(d, -0x1.a01a019a659ddp-13);
-  const V c5 = Set(d, 0x1.111111110a573p-7);
-  const V c3 = Set(d, -0x1.55555555554a8p-3);
-  V poly = MulAdd(c15, r2, c13);
-  poly = MulAdd(r2, poly, c11);
-  poly = MulAdd(r2, poly, c9);
-  poly = MulAdd(r2, poly, c7);
-  poly = MulAdd(r2, poly, c5);
-  poly = MulAdd(r2, poly, c3);
-  return poly;
+  constexpr bool kCos = OP == Operation::kCos;
+  // as for f32, both ops evaluate sin(r); the sets differ only in the c3 pin
+  // (see data/polyf64.h.sol)
+  constexpr auto &kSet = (kCos ? data::kPolyLowF64Cos<kNativeFMA>
+                               : data::kPolyLowF64Sin<kNativeFMA>);
+  V poly = Horner(r2, kSet);
+  // r + r³·poly. With FMA r2 comes from the argument one word of π short:
+  // n·π[2] is below 2^-84, so both are the same double from |r| >= 2^-27
+  // on, and below that r³·poly does not reach the result.
+  V r3 = Mul(r2, r);
+  return MulAdd(r3, poly, r);
 }
+
+// The shared opening of Low and the float32 High. Cosine runs as
+// sin(x + π/2): x_trans is |x|, shifted by π/2 for cosine. Returns n, the
+// multiple of π to subtract from |x|; the low mantissa bit of n_biased is the
+// parity of the rounded quotient.
+template <Operation OP, typename V>
+NPSR_INTRIN V RoundToPi(V x_abs, V &x_trans, V &n_biased) {
+  using namespace hn;
+  namespace data = ::npsr::trig::data;
+  using T = TFromV<V>;
+  const DFromV<V> d;
+
+  x_trans = x_abs;
+  if constexpr (OP == Operation::kCos) {
+    x_trans = Add(x_abs, Set(d, data::kHalfPi<T>));
+  }
+  // Adding the magic number, 1.5 * 2^(mantissa bits), rounds x_trans/π to an
+  // integer in the mantissa
+  const V magic_round =
+      Set(d, static_cast<T>(3ull << (hwy::MantissaBits<T>() - 1)));
+  n_biased = MulAdd(x_trans, Set(d, data::kInvPi<T>), magic_round);
+  V n = Sub(n_biased, magic_round);
+  if constexpr (OP == Operation::kCos) {
+    // N = round((x + π/2)/π) = round(x/π + 0.5); the multiple of π that x
+    // itself is near is N - 0.5
+    n = Sub(n, Set(d, static_cast<T>(0.5)));
+  }
+  return n;
+}
+
+// The shared closing: the sign from the parity of the rounded quotient
+// (n_biased), then the sign of x for sine, or the exact 1 for cosine near
+// zero.
+template <Operation OP, typename V, class M>
+NPSR_INTRIN V ApplySign(V res, V n_biased, V x, M is_cos_one) {
+  using namespace hn;
+  using T = TFromV<V>;
+  const DFromV<V> d;
+  const RebindToUnsigned<decltype(d)> du;
+  // The lowest bit of n_biased flips the sign: one half period
+  res = Xor(res,
+            BitCast(d, ShiftLeft<sizeof(T) * 8 - 1>(BitCast(du, n_biased))));
+  if constexpr (OP == Operation::kCos) {
+    return IfThenElse(is_cos_one, Set(d, static_cast<T>(1.0)), res);
+  } else {
+    (void)is_cos_one;
+    return Xor(res, And(SignBit(d), x));  // sine is odd
+  }
+}
+
+// cos(x) rounds to exactly 1 up to these (largest such value per type).
+// Answering 1 directly instead of catching only x_trans == half_pi matters
+// for correctness: tiny x reduces to r hugging pi/2, where the poly's per-op
+// rounding cannot land on 1.0 for every such r.
+// The primary has no value, so a type without one does not compile.
+template <typename T>
+inline constexpr T kCosOneMax;
+template <>
+inline constexpr float kCosOneMax<float> = 0x1p-12f;
+template <>
+inline constexpr double kCosOneMax<double> = 0x1.6a09e667f3bccp-27;
 
 template <Operation OP, typename V>
 NPSR_INTRIN V Low(V x) {
   using namespace hn;
-  using hwy::SignMask;
   namespace data = ::npsr::trig::data;
 
   const DFromV<V> d;
-  const RebindToUnsigned<decltype(d)> du;
   using T = TFromV<V>;
-  // Load frequently used constants as vector registers
-  const V abs_mask = BitCast(d, Set(du, SignMask<T>() - 1));
-  const V x_abs = And(abs_mask, x);
-  const V x_sign = AndNot(x_abs, x);
+  using M = MFromD<DFromV<V>>;
+  const V x_abs = Abs(x);
+  const M is_cos_one = Le(x_abs, Set(d, kCosOneMax<T>));
 
-  constexpr bool kIsSingle = std::is_same_v<T, float>;
-  // Transform cosine to sine using identity: cos(x) = sin(x + π/2)
-  V x_trans = x_abs;
-  if constexpr (OP == Operation::kCos) {
-    x_trans = Add(x_abs, Set(d, data::kHalfPi<T>));
-  }
-  // cos(x) rounds to exactly 1 up to these (largest such value per type).
-  // Answering 1 directly instead of catching only x_trans == half_pi matters
-  // for correctness, not just speed: tiny x reduces to r hugging pi/2, where
-  // the poly's per-op rounding cannot land on 1.0 for every such r.
-  constexpr T kCosOneMax =
-      static_cast<T>(kIsSingle ? 0x1p-12 : 0x1.6a09e667f3bccp-27);
-  const auto is_cos_near_zero = Le(x_abs, Set(d, kCosOneMax));
+  V x_trans, n_biased;
+  V n = RoundToPi<OP>(x_abs, x_trans, n_biased);
 
-  // Compute N = round(x/π) using "magic number" technique
-  // and stores integer part in mantissa
-  const V magic_round = Set(d, kIsSingle ? 0x1.8p23f : 0x1.8p52);
-  V n_biased = MulAdd(x_trans, Set(d, data::kInvPi<T>), magic_round);
-  V n = Sub(n_biased, magic_round);
-
-  // Adjust quotient for cosine (accounts for π/2 phase shift)
-  if constexpr (OP == Operation::kCos) {
-    // For cosine, we computed N = round((x + π/2)/π) but need N' for x:
-    //   N = round((x + π/2)/π) = round(x/π + 0.5)
-    // This is often 1 more than round(x/π), so we subtract 0.5:
-    //   N' = N - 0.5
-    n = Sub(n, Set(d, static_cast<T>(0.5)));
-  }
   // Cody-Waite reduction with multi-word π (3 words with FMA, 4 without)
   constexpr auto kPi = data::kPi<T, kNativeFMA>;
   V r = NegMulAdd(n, Set(d, kPi[0]), x_abs);
   r = NegMulAdd(n, Set(d, kPi[1]), r);
-  V r_lo;
+  V r_full;
   if constexpr (kNativeFMA) {
-    r_lo = NegMulAdd(n, Set(d, kPi[2]), r);
+    r_full = NegMulAdd(n, Set(d, kPi[2]), r);
   } else {
     // n·π[2] is exact, so Fast2Sum recovers the π[2] rounding error into the
     // π[3] step.
     const V p2 = Mul(n, Set(d, kPi[2]));
     const V ra = Sub(r, p2);
-    const V p2_err = Sub(Sub(r, ra), p2);
-    r_lo = Sub(ra, Sub(Mul(n, Set(d, kPi[3])), p2_err));
-  }
-  if constexpr (kIsSingle || !kNativeFMA) {
-    // The polynomial needs the fully reduced value; r still owes the last
-    // π word(s).
-    r = r_lo;
+    const V sub_err = Sub(Sub(r, ra), p2);
+    r_full = Sub(ra, Sub(Mul(n, Set(d, kPi[3])), sub_err));
+    // Without FMA the polynomial needs the fully reduced value: r still owes
+    // the last two π words.
+    r = r_full;
   }
 
   V r2 = Mul(r, r);
-  V poly = PolyLow<OP>(r, r2);
-
-  if constexpr (!kIsSingle) {
-    // Non-FMA has r == r_lo, giving the plain r + r³·poly. With FMA this is
-    // r_lo·(1 + r²·poly) ≈ sin(r_lo): r and r_lo differ by n·π[2] (~2^-83)
-    // and sin(r)/r varies slowly, so the error stays sub-ULP.
-    V r2_corr = Mul(r2, r_lo);
-    poly = MulAdd(r2_corr, poly, r_lo);
-  }
-
-  // Extract octant sign information from quotient and flip the sign bit
-  poly = Xor(poly,
-             BitCast(d, ShiftLeft<sizeof(T) * 8 - 1>(BitCast(du, n_biased))));
-  if constexpr (OP == Operation::kCos) {
-    poly = IfThenElse(is_cos_near_zero, Set(d, static_cast<T>(1.0)), poly);
-  } else {
-    // Restore original sign for sine (odd function)
-    poly = Xor(poly, x_sign);
-  }
-  return poly;
+  V res = PolyLow<OP>(r_full, r2);
+  return ApplySign<OP>(res, n_biased, x, is_cos_one);
 }
 // NOLINTNEXTLINE(google-readability-namespace-comments)
 }  // namespace npsr::HWY_NAMESPACE::trig

@@ -25,8 +25,8 @@ inline constexpr auto kKPi16Table = MakeLut<double>(
 -0x1.6a09e667f3bcdp-1, -0x1.a9b66290ea1a3p-1, -0x1.d906bcf328d46p-1, -0x1.f6297cff75cbp-1, 
 },
 // Lower parts of sin(k·π/16) and cos(k·π/16) packed together
-// Format: bits [63:32] = cos_low, bits [31:0] = sin_low
-// This packing saves 16×8 = 128 bytes of memory
+// Format: bits [63:32] = upper half of cos_low, [31:0] = upper half of sin_low
+// This packing saves a row (more where Lut also keeps a transposed copy)
 {
 0.0, 0x1.56217bc626d19p-56, 0x1.457e6bc672cedp-56, 0x1.9f6303c8b25ddp-60, 
 -0x1.bdd34bc8bdd34p-55, 0x1.b25dd3c39f63p-55, -0x1.72ced3c7457e6p-57, -0x1.26d193c756217p-57, 
