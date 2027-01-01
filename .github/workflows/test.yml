@@ -1,0 +1,184 @@
+name: test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: test_requirements.txt
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmpfr-dev
+          pip install -r test_requirements.txt
+      - run: spin lint
+
+  smoke:
+    name: smoke
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ubuntu-24.04
+      cc: gcc
+      cxx: g++
+      targets: sse4,avx2
+      required_targets: sse4,avx2
+      markers: regular,core
+
+  test:
+    needs: smoke
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cc: clang, cxx: clang++,
+              targets: "sse4,avx2,avx3,avx3_dl,avx3_zen4",
+              required_targets: "sse4,avx2", markers: "regular,slow" }
+          # Sapphire Rapids under Intel SDE: no runner has AVX3_SPR
+          - { os: ubuntu-24.04, cc: clang, cxx: clang++, sde: spr,
+              targets: avx3_spr, required_targets: avx3_spr,
+              markers: regular }
+          # Highway builds SVE2 only from clang 22
+          - { os: ubuntu-24.04-arm, cc: gcc, cxx: g++,
+              targets: "neon_without_aes,sve2",
+              required_targets: neon_without_aes }
+          - { os: ubuntu-24.04-arm, cc: clang, cxx: clang++,
+              targets: neon_without_aes, required_targets: neon_without_aes }
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ${{ matrix.os }}
+      cc: ${{ matrix.cc }}
+      cxx: ${{ matrix.cxx }}
+      targets: ${{ matrix.targets }}
+      required_targets: ${{ matrix.required_targets }}
+      markers: ${{ matrix.markers }}
+      sde: ${{ matrix.sde }}
+
+  exhaustive:
+    # only for the operations a pull request changes, or on a manual run
+    needs: smoke
+    if: needs.smoke.outputs.changed_operations != '[]'
+    name: exhaustive / ${{ matrix.operation }}
+    strategy:
+      fail-fast: false
+      matrix:
+        operation: ${{ fromJSON(needs.smoke.outputs.changed_operations) }}
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ubuntu-24.04
+      cc: clang
+      cxx: clang++
+      targets: "sse4,avx2,avx3"
+      required_targets: "sse4,avx2"
+      markers: exhaustive
+      operation: ${{ matrix.operation }}
+
+  ibm:
+    # Under QEMU until the native IBM runners are enabled here (see
+    # numpy/numpy#29125). On s390x, Highway builds Z14/Z15 only on a z14
+    # zvector baseline, and never with clang < 19. Ubuntu's g++ targets POWER9,
+    # and Highway builds no target below the baseline, so PPC8 needs a POWER8
+    # one.
+    needs: smoke
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: ppc64le, toolchain: powerpc64le-linux-gnu, cpu: power10,
+              cc: gcc, cxx: g++, targets: "ppc8,ppc10",
+              args: -Dcpp_args=-mcpu=power8 }
+          - { arch: ppc64le, toolchain: powerpc64le-linux-gnu, cpu: power10,
+              cc: clang, cxx: clang++, targets: "ppc8,ppc10" }
+          - { arch: s390x, toolchain: s390x-linux-gnu, cpu: max,
+              cc: gcc, cxx: g++, targets: "z14,z15",
+              args: '-Dcpp_args="-march=z14 -mzvector"' }
+          - { arch: s390x, toolchain: s390x-linux-gnu, cpu: max,
+              cc: clang-20, cxx: clang++-20, targets: "z14,z15",
+              args: '-Dcpp_args="-march=z14 -mzvector"' }
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ubuntu-24.04
+      arch: ${{ matrix.arch }}
+      image: ${{ matrix.arch }}/ubuntu:24.04
+      toolchain: ${{ matrix.toolchain }}
+      cpu: ${{ matrix.cpu }}
+      cc: ${{ matrix.cc }}
+      cxx: ${{ matrix.cxx }}
+      targets: ${{ matrix.targets }}
+      required_targets: ${{ matrix.targets }}
+      markers: regular
+      args: ${{ matrix.args }}
+
+  riscv:
+    # Under QEMU with RVV 1.0 until the RISE runners offer an RVV board again.
+    # Highway dispatches RVV only from clang 19 or gcc 15, so raise the
+    # baseline.
+    needs: smoke
+    name: riscv64
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang-20, cxx: clang++-20 }
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ubuntu-24.04
+      arch: riscv64
+      image: riscv64/ubuntu:24.04
+      toolchain: riscv64-linux-gnu
+      cpu: rv64,v=true
+      cc: ${{ matrix.cc }}
+      cxx: ${{ matrix.cxx }}
+      targets: rvv
+      required_targets: rvv
+      markers: regular
+      args: -Dcpp_args=-march=rv64gcv
+
+  armhf:
+    # 32-bit ARM hard-float under QEMU. Highway has no runtime dispatch on
+    # armv7 and needs VFPv4 for NEON, so raise the baseline.
+    needs: smoke
+    name: armhf
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cc: gcc, cxx: g++ }
+          - { cc: clang, cxx: clang++ }
+    uses: ./.github/workflows/build-test.yml
+    with:
+      os: ubuntu-24.04
+      arch: arm/v7
+      image: arm32v7/ubuntu:24.04
+      toolchain: arm-linux-gnueabihf
+      cc: ${{ matrix.cc }}
+      cxx: ${{ matrix.cxx }}
+      targets: neon_without_aes
+      required_targets: neon_without_aes
+      markers: regular
+      args: >-
+        -Dc_args="-march=armv7-a -mfpu=neon-vfpv4"
+        -Dcpp_args="-march=armv7-a -mfpu=neon-vfpv4"

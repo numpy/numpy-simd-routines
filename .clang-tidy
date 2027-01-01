@@ -1,0 +1,12 @@
+# The checks that find bugs, without the style ones.
+Checks: >-
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -performance-enum-size
+CheckOptions:
+  # pybind11 handles, passed by value as its docs do
+  performance-unnecessary-value-param.AllowedTypes: '(^|::)Array$;^std::optional$'
